@@ -5,7 +5,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .pickle_scan import Import, scan_pickle_bytes
+from .pickle_scan import Import, scan_pickle_stream
 
 PICKLE_EXT = {".pkl", ".pickle", ".pt", ".pth", ".bin", ".ckpt", ".joblib"}
 MAX_SAFETENSORS_HEADER = 100 * 1024 * 1024
@@ -20,11 +20,12 @@ class FileReport:
 
     @property
     def verdict(self) -> str:
-        if self.errors:
-            return "error"
+        # A dangerous import found before a parse error is still a dangerous import.
         sev = {i.severity for i in self.imports}
         if "dangerous" in sev:
             return "malicious"
+        if self.errors:
+            return "error"
         if "unknown" in sev:
             return "review"
         return "clean"
@@ -59,25 +60,36 @@ def scan_safetensors(path: Path) -> FileReport:
     return rep
 
 
+def _scan_into(rep: FileReport, data: bytes, label: str = "") -> None:
+    imports, error = scan_pickle_stream(data)
+    rep.imports += imports
+    if error:
+        rep.errors.append(f"{label}: {error}" if label else error)
+
+
 def scan_file(path: str | Path) -> FileReport:
     path = Path(path)
     if path.suffix == ".safetensors":
         return scan_safetensors(path)
     if zipfile.is_zipfile(path):
         rep = FileReport(str(path), "zip/pytorch")
+        members = 0
         with zipfile.ZipFile(path) as zf:
             for info in zf.infolist():
                 if info.filename.endswith(".pkl"):
-                    try:
-                        rep.imports += scan_pickle_bytes(zf.read(info))
-                    except ValueError as exc:
-                        rep.errors.append(f"{info.filename}: {exc}")
+                    members += 1
+                    _scan_into(rep, zf.read(info), info.filename)
+        with path.open("rb") as fh:
+            starts_as_zip = fh.read(2) == b"PK"
+        if not starts_as_zip:
+            # is_zipfile only looks for the directory at the end. Bytes in front of the archive are what
+            # pickle.load would read, so they are scanned as a raw pickle too.
+            _scan_into(rep, path.read_bytes(), "bytes before the zip archive")
+        elif members == 0:
+            rep.errors.append("zip archive has no .pkl member: nothing was scanned")
         return rep
     rep = FileReport(str(path), "pickle")
-    try:
-        rep.imports = scan_pickle_bytes(path.read_bytes())
-    except ValueError as exc:
-        rep.errors.append(str(exc))
+    _scan_into(rep, path.read_bytes())
     return rep
 
 

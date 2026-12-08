@@ -61,6 +61,38 @@ class PickleOpcodes(unittest.TestCase):
         with self.assertRaises(ValueError):
             scan_pickle_bytes(b"\x80\x04\x95garbage")
 
+    # --- streams built so the last two strings pushed are not the ones STACK_GLOBAL consumes
+
+    DECOY_POP = (b"\x80\x04\x8c\x02os\x8c\x06getcwd"
+                 b"\x8c\x0bcollections\x8c\x0bOrderedDict00\x93)R.")
+    MEMO_SHIFT = (b"\x80\x04]\x940"
+                  b"\x8c\x02os\x940\x8c\x0bcollections\x940"
+                  b"\x8c\x06getcwd\x940\x8c\x0bOrderedDict\x940"
+                  b"h\x01h\x03\x93)R.")
+
+    def test_decoy_strings_then_pop_do_not_hide_the_import(self):
+        self.assertEqual(refs(self.DECOY_POP), {"os.getcwd": "dangerous"})
+
+    def test_memoize_index_counts_non_string_entries(self):
+        self.assertEqual(refs(self.MEMO_SHIFT), {"os.getcwd": "dangerous"})
+
+    def test_stack_global_with_unresolved_operands_goes_to_review(self):
+        # the module operand is an int, which the scanner cannot resolve to a name
+        self.assertEqual(refs(b"\x80\x04K\x01\x8c\x06getcwd\x93."), {"?.?": "unknown"})
+
+    def test_every_pickle_in_the_file_is_scanned(self):
+        clean = pickle.dumps(collections.OrderedDict(w=[0.1]), protocol=4)
+        found = refs(clean + pickle.dumps(_Payload(), protocol=4))
+        self.assertIn("dangerous", found.values(), found)
+
+    def test_bytes_after_the_last_pickle_are_an_error(self):
+        clean = pickle.dumps(collections.OrderedDict(w=[0.1]), protocol=4)
+        with self.assertRaises(ValueError):
+            scan_pickle_bytes(clean + b"\x00\x01\x02not a pickle")
+
+    def test_nested_unpickle_helper_is_dangerous(self):
+        self.assertEqual(classify("torch.storage", "_load_from_bytes"), "dangerous")
+
 
 class Containers(unittest.TestCase):
     def setUp(self):
@@ -95,6 +127,39 @@ class Containers(unittest.TestCase):
         p = self.tmp / "pytorch_model.bin"
         p.write_bytes(pickle.dumps(_Payload()))
         self.assertEqual(scan_file(p).verdict, "malicious")
+
+    EMPTY_ZIP = b"PK\x05\x06" + b"\x00" * 18
+
+    def test_pickle_with_a_zip_appended_is_still_scanned(self):
+        p = self.tmp / "model.bin"
+        p.write_bytes(pickle.dumps(_Payload(), protocol=2) + self.EMPTY_ZIP)
+        self.assertTrue(zipfile.is_zipfile(p))
+        self.assertEqual(scan_file(p).verdict, "malicious")
+
+    def test_clean_pickle_with_a_zip_appended_is_not_clean(self):
+        p = self.tmp / "model.bin"
+        p.write_bytes(pickle.dumps([1, 2, 3], protocol=2) + self.EMPTY_ZIP)
+        self.assertEqual(scan_file(p).verdict, "error")
+
+    def test_zip_without_a_pickle_member_is_an_error(self):
+        p = self.tmp / "model.pt"
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.writestr("archive/version", "3")
+        rep = scan_file(p)
+        self.assertEqual(rep.verdict, "error")
+        self.assertIn("nothing was scanned", rep.errors[0])
+
+    def test_second_pickle_in_a_raw_file(self):
+        p = self.tmp / "legacy.pt"
+        p.write_bytes(pickle.dumps(1234567890, protocol=2) + pickle.dumps(_Payload(), protocol=2))
+        self.assertEqual(scan_file(p).verdict, "malicious")
+
+    def test_dangerous_import_outranks_a_parse_error(self):
+        p = self.tmp / "m.pkl"
+        p.write_bytes(pickle.dumps(_Payload(), protocol=2) + b"\x00junk")
+        rep = scan_file(p)
+        self.assertTrue(rep.errors)
+        self.assertEqual(rep.verdict, "malicious")
 
 
 class Manifest(unittest.TestCase):
@@ -138,6 +203,15 @@ class Samples(unittest.TestCase):
             self.assertEqual(main(["scan", str(self.root)]), 2)
             self.assertEqual(main(["scan", str(self.root / "state_dict.pkl")]), 0)
             self.assertEqual(main(["scan", str(self.root / "custom_head.pkl")]), 1)
+
+    def test_cli_missing_path_is_an_error(self):
+        import contextlib
+        from modelscan_lite.__main__ import main
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["scan", str(self.root / "no-such-dir")])
+        self.assertEqual(code, 1)
+        self.assertIn("does not exist", err.getvalue())
 
 
 if __name__ == "__main__":

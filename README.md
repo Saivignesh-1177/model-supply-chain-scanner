@@ -2,7 +2,7 @@
   <img src="docs/header.png" width="100%" alt="model-supply-chain-scanner: Lists every import a pickle, PyTorch or safetensors file would run, without loading it. 6 sample artifacts scanned; 2 / 2 malicious samples flagged; 0 dependencies">
 </p>
 
-**`modelscan_lite` is a static scanner that tells you what a pickle, PyTorch or safetensors model file would import and run, without ever loading it.** On the six generated samples it flags both malicious files, sends one to review and rejects a renamed pickle; 15 tests, no dependencies.
+**`modelscan_lite` is a static scanner that tells you what a pickle, PyTorch or safetensors model file would import and run, without ever loading it.** On the six generated samples it flags both malicious files, sends one to review and rejects a renamed pickle; 27 tests, no dependencies.
 
 [![CI](https://github.com/Saivignesh-1177/model-supply-chain-scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/Saivignesh-1177/model-supply-chain-scanner/actions/workflows/ci.yml) [![release](https://img.shields.io/github/v/release/Saivignesh-1177/model-supply-chain-scanner)](https://github.com/Saivignesh-1177/model-supply-chain-scanner/releases) [![license](https://img.shields.io/github/license/Saivignesh-1177/model-supply-chain-scanner)](LICENSE)
 
@@ -40,12 +40,12 @@ safetensors headers and pins artifacts with a SHA-256 manifest.
 
 | Layer | Technique |
 |---|---|
-| Opcode walk | `pickletools.genops` parses the stream without executing it. GLOBAL, INST and STACK_GLOBAL imports are resolved, with memo (BINPUT/BINGET) tracking so protocol-4/5 indirection can't hide them. |
-| Classification | A denylist covers `os`, `subprocess`, `builtins.eval/exec/getattr`, `socket`, `runpy`, `ctypes`, `marshal` and more. An allowlist covers ordinary PyTorch/NumPy rebuild functions. **Anything else is "unknown"** and goes to human review, so the default is to fail closed. |
-| Containers | PyTorch zip checkpoints (each `*.pkl` member is scanned), raw pickles under any extension (`.bin`, `.ckpt`, `.joblib` ...), and safetensors |
+| Opcode walk | `pickletools.genops` parses the stream without executing it. GLOBAL, INST and STACK_GLOBAL imports are resolved. For STACK_GLOBAL the walk models the stack and the memo (strings as strings, everything else as "not a string") and applies each opcode's stack effect, so decoy strings followed by POP, or a shifted memo index, do not change which names are read. Every pickle in a file is walked, not only the first. |
+| Classification | A denylist covers `os`, `subprocess`, `builtins.eval/exec/getattr`, `socket`, `runpy`, `ctypes`, `marshal` and more. An allowlist covers ordinary PyTorch/NumPy rebuild functions. **Anything else is "unknown"** and goes to human review, so the default is to fail closed. A dangerous import outranks a parse error in the verdict. |
+| Containers | PyTorch zip checkpoints (each `*.pkl` member is scanned; a zip with no `.pkl` member is an error, and bytes in front of a zip are scanned as a raw pickle), raw pickles under any extension (`.bin`, `.ckpt`, `.joblib` ...), and safetensors |
 | safetensors | Validates header length (blocks memory-exhaustion headers), JSON, and tensor offset bounds, and catches pickles renamed to `.safetensors` |
 | Integrity | `pin` / `verify` with a SHA-256 manifest detects swapped or tampered artifacts after review |
-| Exit codes | `0` clean, `1` review/error, `2` malicious, so it can gate a CI/CD or MLOps pipeline |
+| Exit codes | `0` clean, `1` review/error (including a path that does not exist), `2` malicious, so it can gate a CI/CD or MLOps pipeline |
 
 ```mermaid
 %%{init: {'theme':'neutral'}}%%
@@ -56,7 +56,7 @@ flowchart LR
     D -->|anything else| P[raw pickle bytes]
     Z --> O[pickletools.genops opcode walk]
     P --> O
-    O --> R[resolve GLOBAL / INST / STACK_GLOBAL with memo tracking]
+    O --> R[resolve GLOBAL / INST / STACK_GLOBAL with stack and memo tracking]
     R --> C{classify import}
     C -->|denylist| M[malicious, exit 2]
     C -->|not on either list| V[review, exit 1]
@@ -107,7 +107,7 @@ Scan of the generated sample set, real output (2026-12-07, Python 3.13, Windows 
 | `model.safetensors` | valid 8-byte F32 tensor | clean | 0 |
 | `state_dict.pkl` | `OrderedDict` of floats only | clean | 0 |
 
-`python -m unittest -v`: **15 tests, OK** (0.6 s locally). CI runs them on Python 3.10 and 3.12 and also
+`python -m unittest -v`: **27 tests, OK**. CI runs them on Python 3.10 and 3.12 and also
 generates and scans the sample set, failing unless the scan exits 2.
 
 ## Tests
@@ -117,6 +117,9 @@ weaponized file is committed, and the tests never unpickle anything. Cases cover
 hand-assembled protocol-0 streams, prefix-confusion (`builtins.set` vs `builtins.setattr`, a bug the tests
 caught during development), PyTorch zip archives, disguised extensions, malformed streams, safetensors header
 bombs and out-of-bounds offsets, manifest tampering, and the sample set's expected verdicts and exit codes.
+Also covered: decoy strings popped before `STACK_GLOBAL`, a shifted memo index, a second pickle after a clean
+one, bytes after the last pickle, a pickle with an empty zip appended, a zip with no `.pkl` member, and a
+scan path that does not exist.
 
 ## Why this exists
 
@@ -154,8 +157,15 @@ models from the Hub you get a first pass before you download.
 ## Limits
 
 - A denylist can never be complete, which is why unknown imports fail closed to `review`.
-- The scanner doesn't emulate the pickle VM, so a payload that builds an import name from string operations
-  at runtime would show up as `?.?` (unknown) rather than being resolved.
+- The scanner models the stack and memo but does not run the pickle VM. A payload that builds an import
+  name at runtime (string operations, a call result) shows up as `?.?` (unknown) and goes to review; it is
+  not resolved. `EXT` opcodes are reported as unknown for the same reason.
+- "Fail closed" has edges. Bytes after the last complete pickle make the file an `error`, which means a
+  legacy (pre zip format) `torch.save` file with raw tensor data after its pickles reports `error`, not
+  `clean`. Inside a zip only members ending in `.pkl` are scanned. A directory that exists but holds no
+  model files still exits 0 with "0 file(s) scanned".
+- The scanner follows `pickletools`. A stream that `pickletools` and the real unpickler parse differently
+  could still get past it; I have not fuzzed for that.
 - Prefer **safetensors** and set `torch.load(weights_only=True)`. This tool is for the artifacts where you can't.
 - The safetensors check validates structure only. It does not check that tensor values are sensible or that
   the file is the one you meant to download; use `pin` / `verify` for that.

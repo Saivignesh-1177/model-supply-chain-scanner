@@ -18,6 +18,10 @@ EXIT = {"clean": 0, "review": 1, "error": 1, "malicious": 2}
 
 
 def cmd_scan(target: str, as_json: bool) -> int:
+    if not Path(target).exists():
+        # A typo in a CI step must not read as "0 files, clean".
+        print(f"error: {target} does not exist", file=sys.stderr)
+        return EXIT["error"]
     reports = [scan_file(p) for p in iter_model_files(target)]
     worst = max((EXIT[r.verdict] for r in reports), default=0)
     if as_json:
