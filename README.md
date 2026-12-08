@@ -1,8 +1,10 @@
-# model-supply-chain-scanner (`modelscan_lite`)
+<p align="center">
+  <img src="docs/header.png" width="100%" alt="model-supply-chain-scanner: Lists every import a pickle, PyTorch or safetensors file would run, without loading it. 6 sample artifacts scanned; 2 / 2 malicious samples flagged; 0 dependencies">
+</p>
 
-Static scanner that tells you what a pickle, PyTorch or safetensors model file would import and run, without ever loading it.
+**`modelscan_lite` is a static scanner that tells you what a pickle, PyTorch or safetensors model file would import and run, without ever loading it.** On the six generated samples it flags both malicious files, sends one to review and rejects a renamed pickle; 15 tests, no dependencies.
 
-[![CI](https://github.com/Saivignesh-1177/model-supply-chain-scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/Saivignesh-1177/model-supply-chain-scanner/actions/workflows/ci.yml) [![release](https://img.shields.io/github/v/release/Saivignesh-1177/model-supply-chain-scanner)](https://github.com/Saivignesh-1177/model-supply-chain-scanner/releases) [![license](https://img.shields.io/github/license/Saivignesh-1177/model-supply-chain-scanner)](LICENSE) ![python](https://img.shields.io/badge/python-3.10%2B-blue)
+[![CI](https://github.com/Saivignesh-1177/model-supply-chain-scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/Saivignesh-1177/model-supply-chain-scanner/actions/workflows/ci.yml) [![release](https://img.shields.io/github/v/release/Saivignesh-1177/model-supply-chain-scanner)](https://github.com/Saivignesh-1177/model-supply-chain-scanner/releases) [![license](https://img.shields.io/github/license/Saivignesh-1177/model-supply-chain-scanner)](LICENSE)
 
 <img src="docs/demo.svg" width="100%" alt="Terminal recording: modelscan_lite generates six harmless samples and scans them; two are flagged malicious for importing os.getcwd, one needs review, one renamed pickle fails the safetensors header check, two are clean; exit code 2">
 
