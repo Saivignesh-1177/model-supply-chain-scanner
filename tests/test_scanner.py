@@ -9,6 +9,8 @@ import json
 import os
 import pickle
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -171,6 +173,54 @@ class Manifest(unittest.TestCase):
         self.assertEqual(manifest.verify(root, root / "model.manifest.json"), [])
         f.write_bytes(pickle.dumps([1, 2, 4]))
         self.assertEqual(manifest.verify(root, root / "model.manifest.json"), ["modified: w.pkl"])
+
+
+    def test_added_model_detected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = root / "weights.pkl"
+            original.write_bytes(pickle.dumps([1, 2, 3]))
+            snapshot = root / "model.manifest.json"
+            snapshot.write_text(json.dumps(manifest.build(root, [original])))
+            self.assertEqual(manifest.verify(root, snapshot), [])
+            (root / "new.pkl").write_bytes(pickle.dumps(None))
+            self.assertEqual(manifest.verify(root, snapshot), ["added: new.pkl"])
+
+    def test_added_nested_models_keep_missing_and_modified_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing, changed = root / "a.pkl", root / "b.pkl"
+            missing.write_bytes(pickle.dumps(1))
+            changed.write_bytes(pickle.dumps(2))
+            snapshot = root / "model.manifest.json"
+            snapshot.write_text(json.dumps(manifest.build(root, [missing, changed])))
+            missing.unlink()
+            changed.write_bytes(pickle.dumps(3))
+            (root / "nested").mkdir()
+            (root / "nested/new.safetensors").write_bytes(struct.pack("<Q", 2) + b"{}")
+            self.assertEqual(manifest.verify(root, snapshot), [
+                "missing: a.pkl", "modified: b.pkl", "added: nested/new.safetensors"
+            ])
+
+    def test_manifest_and_non_model_files_do_not_count_as_added(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshot = root / "model.manifest.json"
+            snapshot.write_text("{}")
+            (root / "notes.txt").write_text("not a model")
+            self.assertEqual(manifest.verify(root, snapshot), [])
+
+    def test_verify_cli_exits_two_for_an_added_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "weights.pkl").write_bytes(pickle.dumps(None))
+            command = [sys.executable, "-m", "modelscan_lite"]
+            pinned = subprocess.run([*command, "pin", str(root)], capture_output=True, text=True)
+            self.assertEqual(pinned.returncode, 0, pinned.stderr)
+            (root / "new.pkl").write_bytes(pickle.dumps(None))
+            result = subprocess.run([*command, "verify", str(root)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, "added: new.pkl\n1 problem(s)\n")
 
 
 class Samples(unittest.TestCase):

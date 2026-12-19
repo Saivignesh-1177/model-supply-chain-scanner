@@ -3,6 +3,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from .formats import iter_model_files
+
 
 def sha256(path: Path, chunk: int = 1 << 20) -> str:
     h = hashlib.sha256()
@@ -26,4 +28,10 @@ def verify(root: Path, manifest_path: Path) -> list[str]:
             problems.append(f"missing: {rel}")
         elif sha256(p) != digest:
             problems.append(f"modified: {rel}")
+    for p in iter_model_files(root):
+        if p == manifest_path:
+            continue
+        rel = p.relative_to(root).as_posix()
+        if rel not in expected:
+            problems.append(f"added: {rel}")
     return problems

@@ -79,6 +79,15 @@ python -m unittest -v
 
 No dependencies. Tested on Python 3.10 and 3.12 in CI, with pickle protocols 0 to 5.
 
+`verify` checks both the pinned hashes and the current set of supported model files. It reports `missing:`, `modified:` and `added:` paths and exits `2` when any problem is found. Non-model files and the manifest itself are excluded from added-file checks.
+
+For example, after pinning a directory and adding a new `new.pkl`:
+
+```text
+added: new.pkl
+1 problem(s)
+```
+
 ## Results
 
 Scan of the generated sample set, real output (2026-12-07, Python 3.13, Windows 11):
